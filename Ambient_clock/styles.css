@@ -81,7 +81,7 @@
             height: 100%;
             overflow: hidden;
             background-color: #000;
-            font-family: 'Inter', sans-serif;
+            font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif;
             color: white;
             -webkit-user-select: none;
             user-select: none;
@@ -1107,3 +1107,55 @@ body:not(.app-loaded) #sky-cover-overlay {
         display: none !important;
     }
 }
+
+/* Keep atmospheric effects on the sky, with a quiet surface for controls. */
+#controls, #tools-panel, #info-panel {
+    background: rgba(23, 29, 40, .92);
+    border: 1px solid rgba(255,255,255,.14);
+    box-shadow: 0 6px 20px rgba(0,0,0,.18);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+}
+#tools-panel, #info-panel {
+    transition: opacity .18s ease-out, transform .24s ease-out;
+    max-width: calc(100vw - 32px);
+    box-sizing: border-box;
+}
+#info-panel { max-height: calc(100% - 155px); overflow-y: auto; }
+#info-panel.visible { touch-action: pan-y; }
+#controls .icon {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: #eef3fb;
+    opacity: .88;
+    filter: none;
+    transform: none;
+    transition: background-color .16s, transform .14s;
+}
+#controls button.icon { width: 44px; height: 44px; justify-self: center; }
+#controls button.icon.active { background: #dcebff; color: #162d49; opacity: 1; }
+#controls button.icon:active { background: #527092; color: white; transform: scale(.94); }
+button, select, input { font-family: inherit; }
+.tool-btn, .btn-text, .quality-select, .alarm-input { min-height: 44px; }
+#time, .info-row, #pomodoro-display { font-variant-numeric: tabular-nums; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #9dd3ff; outline-offset: 2px; }
+@media (max-width: 370px) and (orientation: portrait) {
+    #controls { padding-inline: 3px; width: calc(100vw - 8px); gap: 0; }
+    #controls .control-group .icon { display: none; }
+    #controls button.icon { max-width: 100%; }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    #controls, #tools-panel, #info-panel, #notification { background: #171d28; border-color: #abbaca; }
+    #controls .icon, .info-row { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+    #controls button.icon:active { transform: none; }
+    #controls .icon, #tools-panel, #info-panel { transition: none; }
+}
+#controls .btn-text { font-size: .8125rem; transition: background-color .18s, color .18s; }
+#controls .btn-text:active { background-color: #527092; }
+#controls-wrapper.fade-out:has(:focus-visible) { opacity: 1; transform: none; pointer-events: auto; }

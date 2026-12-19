@@ -39,3 +39,14 @@ node Ambient_clock/tests/stability-browser.cjs
 The browser check requires Playwright and installed Google Chrome. `PLAYWRIGHT_MODULE` can point to an existing module. It starts an ephemeral loopback-only fault server and closes it afterwards. The separate `browser-smoke.cjs` checks all visual previews against a running app server.
 
 Time jumps simulate dates/suspension. They do not establish actual multi-day battery consumption, thermal stability, GPU-driver recovery on every device, or memory behavior on physical older phones. Real-device soak testing remains necessary. On browsers without Canvas loss events, periodic heartbeat/context reacquisition is a best-effort fallback.
+
+### 一部の描画だけが消える場合
+
+メインの描画が続いても、別の Canvas に保存した画像が透明な場合があります。
+表示中は約6時間ごとと画面復帰・通信復旧時に、雨粒（降雨中）・雲・雪・跳ね返る水滴の画像中央の8×8ピクセルを確認します。
+消失時は画像を再生成します。雨粒と雲は生成できない間も線と元の雲PNGで描画します。
+星は最大384枚の読み取りを避けるため、同じタイミングでキャッシュを破棄し、次の描画で必要な分だけ再生成します。
+ブラウザのコンソールで `window.ambientDiagnostics()` の issues に
+`rain-texture-repair`、`cloud-texture-repair`、`snow-texture-repair`、`splash-texture-repair` のいずれか があれば復旧を試みた記録です。
+再読み込み前に確認してください。browser-smoke.cjs では画像の透明化、画面外の
+Canvas の取得失敗と復帰を模擬します。実機の長時間試験は別途必要です。

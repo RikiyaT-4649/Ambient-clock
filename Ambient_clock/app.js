@@ -299,7 +299,7 @@
             if (!previewScene) weatherService.wake();
             sunSyncAfter = 0;
             if (rendererReady) {
-                try { resumeRendering(); safeVisualUpdate(); } catch (_) { reportIssue('resume-error'); }
+                try { checkWeatherTextures(); resumeRendering(); safeVisualUpdate(); } catch (_) { reportIssue('resume-error'); }
                 try { syncPomodoro(); checkAlarm(); requestWakeLock(); } catch (_) { reportIssue('tools-resume-error'); }
             }
         }
@@ -1063,6 +1063,7 @@
             }, 3000); // After 3 seconds
         }
 
+        controlsWrapper.addEventListener('focusin', resetIdleTimer);
         window.addEventListener('mousemove', resetIdleTimer);
         window.addEventListener('click', resetIdleTimer);
         window.addEventListener('touchstart', resetIdleTimer, { passive: true });
@@ -1099,6 +1100,10 @@
 
         // Star glow sprite cache: avoids creating gradients per-star per-frame
         const starSpriteCache = new Map();
+        function releaseStarTextures() {
+            for (const sprite of starSpriteCache.values()) releaseTexture(sprite.canvas);
+            starSpriteCache.clear();
+        }
         function getStarSprite(r, g, b, size, glowMultiplier) {
             // Quantize to reduce cache entries: color (5-bit), size (0.5 step), glow (int)
             const qr = (r >> 3) << 3;
@@ -1687,7 +1692,18 @@
                     const light = Math.max(0, 1 - Math.abs(this.x / canvasW - 0.28) * 1.5);
                     const edge = Math.max(0, Math.min(1, (this.y + sh) / 45, (canvasH + sh - this.y) / 80));
                     precipCtx.globalAlpha = Math.min(0.8, this.opacity * (0.65 + light * 0.75) * edge);
-                    precipCtx.drawImage(sprite.canvas, this.x - sw / 2, this.y - sh / 2, sw, sh);
+                    if (sprite.direct) {
+                        const dy = this.length * 0.45;
+                        const dx = dy * rainSlant;
+                        precipCtx.strokeStyle = 'rgba(227,240,251,0.65)';
+                        precipCtx.lineWidth = RAIN_LAYERS[this.rainLayer].width * scale;
+                        precipCtx.beginPath();
+                        precipCtx.moveTo(this.x - dx, this.y - dy);
+                        precipCtx.lineTo(this.x + dx, this.y + dy);
+                        precipCtx.stroke();
+                    } else {
+                        precipCtx.drawImage(sprite.canvas, this.x - sw / 2, this.y - sh / 2, sw, sh);
+                    }
                     return;
                 }
 
@@ -1951,77 +1967,39 @@
         // Splash particles array
         let rainSplashes = [];
 
-        // --- リアルな雲の「素材（ノイズテクスチャ）」を生成する関数 ---
-        const cloudBrushCanvas = document.createElement('canvas');
-        const cloudBrushCtx = safeCanvasContext(cloudBrushCanvas);
-        // 解像度を上げてディテールを細かくする
-        cloudBrushCanvas.width = 256;
-        cloudBrushCanvas.height = 256;
+        const cloudImages = {};
+        for (const type of ['far', 'main', 'near']) {
+            const image = cloudImages[type] = new Image();
+            image.onload = () => invalidateScene();
+            image.src = 'cloud_' + type + '_1.png';
+        }
 
-        function createCloudBrush() {
-            const ctx = cloudBrushCtx;
-            const w = cloudBrushCanvas.width;
-            const h = cloudBrushCanvas.height;
-            const cx = w / 2;
-            const cy = h / 2;
+        // A running animation and a valid main context do not guarantee
+        // that the backing stores of detached canvases still contain pixels.
+        function textureVisible(surface) {
+            if (!surface || !surface.width || !surface.height) return false;
+            try {
+                const context = surface.getContext('2d');
+                if (!usableContext(context)) return false;
+                const pixels = context.getImageData((surface.width >> 1) - 4,
+                    (surface.height >> 1) - 4, 8, 8).data;
+                for (let i = 3; i < pixels.length; i += 4) if (pixels[i]) return true;
+                return false;
+            } catch (_) { return false; }
+        }
 
-            ctx.clearRect(0, 0, w, h);
+        function releaseTexture(surface) {
+            if (surface) surface.width = surface.height = 0;
+        }
 
-            // 1. ベースのソフトな円を描く
-            const gradient = ctx.createRadialGradient(cx, cy, 0, cx, cy, w / 2);
-            gradient.addColorStop(0, 'rgba(255, 255, 255, 0.08)'); // 薄くする
-            gradient.addColorStop(0.5, 'rgba(255, 255, 255, 0.02)');
-            gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
-            ctx.fillStyle = gradient;
-            ctx.beginPath();
-            ctx.arc(cx, cy, w / 2, 0, Math.PI * 2);
-            ctx.fill();
-
-            // 2. 「ノイズ（ムラ）」を加える
-            // 小さな白い円をランダムに多数描画して、ザラザラした質感を出す
-            // これが写真のような「雲のディテール」になります
-            ctx.globalCompositeOperation = 'source-over';
-            const noiseCount = 250; // ノイズの粒子の数（最適化: 400 → 250）
-
-            for (let i = 0; i < noiseCount; i++) {
-                // 中心に近いほど濃密に
-                const angle = Math.random() * Math.PI * 2;
-                const radius = Math.random() * (w / 2);
-                const x = cx + Math.cos(angle) * radius * Math.pow(Math.random(), 0.5); // 中心に集める
-                const y = cy + Math.sin(angle) * radius * Math.pow(Math.random(), 0.5);
-
-                const size = Math.random() * 20 + 5; // ノイズの大きさ
-                const opacity = Math.random() * 0.05 + 0.01; // 非常に薄く
-
-                const noiseGrad = ctx.createRadialGradient(x, y, 0, x, y, size);
-                noiseGrad.addColorStop(0, `rgba(255, 255, 255, ${opacity})`);
-                noiseGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-                ctx.fillStyle = noiseGrad;
-                ctx.beginPath();
-                ctx.arc(x, y, size, 0, Math.PI * 2);
-                ctx.fill();
+        function releaseCloudTextures() {
+            for (const surface of cloudTextureCache.values()) releaseTexture(surface);
+            cloudTextureCache.clear();
+            for (const layer of cloudManager.layers) for (const cloud of layer) {
+                cloud.offscreenCanvas = null;
+                cloud.effectCacheDirty = true;
             }
         }
-        // 初期化実行
-        createCloudBrush();
-
-        // --- 画像ベースの雲クラス ---
-        // 雲画像のプリロード
-        const cloudImages = {
-            far: new Image(),
-            main: new Image(),
-            near: new Image(),
-            loaded: 0
-        };
-        cloudImages.far.src = 'cloud_far_1.png';
-        cloudImages.main.src = 'cloud_main_1.png';
-        cloudImages.near.src = 'cloud_near_1.png';
-        cloudImages.far.onload = cloudImages.main.onload = cloudImages.near.onload = () => {
-            cloudImages.loaded++;
-            if (cloudImages.loaded === 3) {
-            }
-        };
 
         // One bounded source-sized texture per appearance, shared by all clouds.
         const cloudTextureCache = new Map();
@@ -2212,8 +2190,14 @@
                 ctx.translate(this.x, this.y);
                 ctx.rotate(this.rotation);
                 if (this.mirrored) ctx.scale(-1, 1);
-                ctx.drawImage(this.offscreenCanvas, -imgWidth, -imgHeight / 2, imgWidth * 2, imgHeight);
-                ctx.restore();
+                try {
+                    if (this.offscreenCanvas) {
+                        ctx.drawImage(this.offscreenCanvas, -imgWidth, -imgHeight / 2, imgWidth * 2, imgHeight);
+                    } else {
+                        ctx.globalAlpha *= 0.65;
+                        ctx.drawImage(this.image, -imgWidth / 2, -imgHeight / 2, imgWidth, imgHeight);
+                    }
+                } finally { ctx.restore(); }
             }
 
             // エフェクト付きオフスクリーンCanvasを一度だけ構築（以降キャッシュとして再利用）
@@ -2223,10 +2207,16 @@
                 const imgWidth = Math.min(384, this.image.naturalWidth);
                 const imgHeight = Math.round(imgWidth * this.image.naturalHeight / this.image.naturalWidth);
                 const offscreen = document.createElement('canvas');
-                const offCtx = safeCanvasContext(offscreen);
+
 
                 offscreen.width = imgWidth * 2;
                 offscreen.height = imgHeight;
+                const offCtx = safeCanvasContext(offscreen);
+                if (!usableContext(offCtx)) {
+                    releaseTexture(offscreen);
+                    cloudTextureCache.set(key, null);
+                    return null;
+                }
 
                 offCtx.globalCompositeOperation = 'source-over';
                 offCtx.globalAlpha = 1.0;
@@ -2277,6 +2267,11 @@
                 offCtx.fillStyle = verticalMask;
                 offCtx.fillRect(0, 0, imgWidth * 2, imgHeight);
                 offCtx.globalCompositeOperation = 'source-over';
+                if (!textureVisible(offscreen)) {
+                    releaseTexture(offscreen);
+                    cloudTextureCache.set(key, null);
+                    return null;
+                }
                 cloudTextureCache.set(key, offscreen);
                 return offscreen;
             }
@@ -2448,8 +2443,8 @@
 
             init(weatherCondition) {
                 // Clear existing clouds
+                releaseCloudTextures();
                 this.layers = [[], [], []];
-                cloudTextureCache.clear();
                 invalidateScene();
 
                 // Determine cloud count based on actual cloud cover data
@@ -3101,7 +3096,9 @@
             cx.globalAlpha = layerIndex === 2 ? 0.65 : 1;
             cx.lineWidth = w;
             cx.stroke();
-            return { canvas: c, width: rw, height: rh };
+            const direct = !textureVisible(c);
+            if (direct) releaseTexture(c);
+            return { canvas: c, width: rw, height: rh, direct };
         }
 
         // Rebuild rain sprite when wind changes (called from weather update)
@@ -3113,11 +3110,14 @@
             const windHoriz = weatherState.windHoriz;
             rainSlant = windHoriz * Math.min(0.32, ws * 0.008);
             if (ws === _cachedRainWindSpeed && windHoriz === _cachedRainWindHoriz) return;
-            _cachedRainWindSpeed = ws;
-            _cachedRainWindHoriz = windHoriz;
+
             // Motion and streak orientation use exactly the same wind slope.
             const angle = -Math.atan(rainSlant);
-            spriteCache.rain = RAIN_LAYERS.map((_, i) => createRainSprite(angle, i));
+            const next = RAIN_LAYERS.map((_, i) => createRainSprite(angle, i));
+            for (const old of spriteCache.rain || []) releaseTexture(old.canvas);
+            spriteCache.rain = next;
+            _cachedRainWindSpeed = ws;
+            _cachedRainWindHoriz = windHoriz;
         }
 
         function createSnowSprites() {
@@ -3355,13 +3355,59 @@
             invalidateScene();
             _frameRequest = requestAnimationFrame(animateParticles);
         }
-        document.addEventListener('visibilitychange', resumeRendering);
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') resumeRendering(); });
         if (motionPreference.addEventListener) motionPreference.addEventListener('change', () => {
             renderQuality.setLevel(renderQuality.level);
             lightningManager.activeBolts = [];
             resumeRendering();
         });
         resumeRendering();
+
+        const TEXTURE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+        let nextTextureCheck = performance.now() + TEXTURE_CHECK_INTERVAL;
+        function checkWeatherTextures() {
+            if (!graphicsAvailable || document.visibilityState !== 'visible') return;
+            nextTextureCheck = performance.now() + TEXTURE_CHECK_INTERVAL;
+            // Avoid up to 384 synchronous pixel reads. Only stars actually
+            // drawn again will allocate a replacement, even after daytime.
+            if (starSpriteCache.size) {
+                releaseStarTextures();
+                invalidateScene();
+            }
+            try {
+                if (spriteCache.snow.some(s => !textureVisible(s.canvas))) {
+                    reportIssue('snow-texture-repair');
+                    const next = createSnowSprites();
+                    for (const old of spriteCache.snow) releaseTexture(old.canvas);
+                    spriteCache.snow = next;
+                }
+            } catch (_) { reportIssue('snow-texture-error'); }
+            try {
+                if (!textureVisible(spriteCache.splashDroplet)) {
+                    reportIssue('splash-texture-repair');
+                    const next = createSplashDropletSprite();
+                    releaseTexture(spriteCache.splashDroplet);
+                    spriteCache.splashDroplet = next;
+                }
+            } catch (_) { reportIssue('splash-texture-error'); }
+            try {
+                if (currentParticleType === 'rain' && spriteCache.rain.some(s => !textureVisible(s.canvas))) {
+                    reportIssue('rain-texture-repair');
+                    _cachedRainWindSpeed = -999;
+                    updateRainSprite();
+                }
+                for (const image of Object.values(cloudImages)) {
+                    if (image.complete && !image.naturalWidth) image.src = image.src;
+                }
+                for (const surface of cloudTextureCache.values()) {
+                    if (textureVisible(surface)) continue;
+                    reportIssue('cloud-texture-repair');
+                    releaseCloudTextures();
+                    invalidateScene();
+                    break;
+                }
+            } catch (_) { reportIssue('texture-check-error'); }
+        }
 
         function restoreGraphics() {
             if (document.visibilityState !== 'visible') return;
@@ -3372,8 +3418,7 @@
                 graphicsAvailable = [ctx, cloudCtx, precipCtx].every(usableContext);
                 if (!graphicsAvailable) return;
                 _canvasSizedDpr = _canvasCloudScale = -1;
-                starSpriteCache.clear(); cloudTextureCache.clear();
-                for (const layer of cloudManager.layers) for (const cloud of layer) cloud.effectCacheDirty = true;
+                releaseStarTextures(); releaseCloudTextures();
                 _cachedRainWindSpeed = -999; updateRainSprite();
                 spriteCache.snow = createSnowSprites();
                 spriteCache.splashDroplet = createSplashDropletSprite();
@@ -3393,7 +3438,7 @@
             if (!graphicsAvailable || performance.now() - lastRenderHeartbeat > 20000) {
                 renderRepairAfter = performance.now() + 30000;
                 restoreGraphics();
-            }
+            } else if (performance.now() >= nextTextureCheck) checkWeatherTextures();
         }, 15000);
 
         // Update particle type based on weather and time of day
@@ -3739,7 +3784,7 @@
                 digitalTime.style.display = 'none';
                 digitalDate.style.display = 'none';
                 analogClock.classList.add('visible');
-                clockToggleBtn.textContent = '🔢';
+
                 clockToggleBtn.classList.add('active');
 
                 // Update analog clock immediately
@@ -3749,7 +3794,7 @@
                 digitalTime.style.display = '';
                 digitalDate.style.display = '';
                 analogClock.classList.remove('visible');
-                clockToggleBtn.textContent = '🕐';
+
                 clockToggleBtn.classList.remove('active');
             }
         });
@@ -3816,9 +3861,11 @@
             if (currentParticleType !== 'star') {
                 showStarLabels = false;
                 starLabelsBtn.classList.remove('active');
-                starLabelsBtn.style.opacity = '0.2';
+                starLabelsBtn.disabled = true;
+                starLabelsBtn.style.opacity = '0.36';
                 starLabelsBtn.style.cursor = 'not-allowed';
             } else {
+                starLabelsBtn.disabled = false;
                 starLabelsBtn.style.opacity = '';
                 starLabelsBtn.style.cursor = 'pointer';
             }
@@ -4021,7 +4068,7 @@
 
         document.addEventListener('keydown', (e) => {
             // Disable shortcuts when in input fields
-            if (e.target.tagName === 'INPUT') return;
+            if (e.target.closest('input, button, select')) return;
 
             switch(e.key.toLowerCase()) {
                 case 't':

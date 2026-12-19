@@ -145,7 +145,6 @@ Ambient_clock/
 ### APIs & Services
 - Weather data provided by [Open-Meteo](https://open-meteo.com/)
 - Geocoding by [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/)
-- Google Fonts: [Inter](https://fonts.google.com/specimen/Inter)
 
 ### Resources
 - Star data from the HIPPARCOS Catalog (ESA)

@@ -15,6 +15,56 @@ const baseURL = process.env.BROWSER_BASE_URL || 'http://127.0.0.1:8765/Ambient_c
         await page.goto(`${baseURL}?preview=${scene}`);
         await page.waitForFunction(() => document.body.classList.contains('app-loaded'));
         await page.waitForTimeout(1200);
+        if (scene === 'night') {
+            assert(await page.evaluate(() => {
+                const stars = [...starSpriteCache.values()];
+                if (!stars.length) return false;
+                const snow = spriteCache.snow[2].canvas;
+                const splash = spriteCache.splashDroplet;
+                for (const c of [snow, splash, stars[0].canvas]) c.width = c.width;
+                checkWeatherTextures();
+                if (starSpriteCache.size || snow.width || splash.width) return false;
+                drawFrame(performance.now());
+                return starSpriteCache.size > 0 && [...starSpriteCache.values()].some(s => textureVisible(s.canvas))
+                    && spriteCache.snow.every(s => textureVisible(s.canvas))
+                    && textureVisible(spriteCache.splashDroplet);
+            }), 'Restore stars, snow and splash droplets after silent loss');
+        }
+        if (scene === 'rain') {
+            const repaired = await page.evaluate(() => {
+                const clouds = [...cloudTextureCache.values()];
+                const rain = spriteCache.rain.map(s => s.canvas);
+                const erase = c => { c.width = c.width; };
+                if (!clouds.length || !clouds.every(textureVisible) || !rain.every(textureVisible)) return false;
+                clouds.forEach(erase);
+                rain.forEach(erase);
+                if (rain.some(textureVisible) || clouds.some(textureVisible) || !usableContext(precipCtx)) return false;
+                rainSplashes.push(new RainSplash(100, canvasH - 5));
+                checkWeatherTextures();
+                drawFrame(performance.now());
+                if (!cloudTextureCache.size || ![...cloudTextureCache.values()].every(textureVisible)
+                    || !spriteCache.rain.every(s => textureVisible(s.canvas))) return false;
+                const hasRain = () => precipCtx.getImageData(0, 0, precipCanvas.width,
+                    Math.floor(precipCanvas.height * .75)).data.some((v,i) => i % 4 === 3 && v > 0);
+                if (!hasRain()) return false;
+                const original = HTMLCanvasElement.prototype.getContext;
+                try {
+                    spriteCache.rain.forEach(s => erase(s.canvas));
+                    for (const c of cloudTextureCache.values()) erase(c);
+                    HTMLCanvasElement.prototype.getContext = function(...args) {
+                        return this.isConnected ? original.apply(this,args) : null;
+                    };
+                    checkWeatherTextures();
+                    drawFrame(performance.now());
+                    if (!spriteCache.rain.every(s => s.direct) || !hasRain()
+                        || ![...cloudTextureCache.values()].includes(null)) return false;
+                } finally { HTMLCanvasElement.prototype.getContext = original; }
+                checkWeatherTextures();
+                drawFrame(performance.now());
+                return spriteCache.rain.every(s => !s.direct) && [...cloudTextureCache.values()].every(textureVisible);
+            });
+            assert(repaired, 'Silent texture loss and detached canvas fallback');
+        }
         const stats = await page.evaluate(() => ({
             scene: previewName, particle: currentParticleType, count: particles.length,
             textures: cloudTextureCache.size,
